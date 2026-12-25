@@ -1,0 +1,140 @@
+namespace blooddrop
+
+@derive(std.Json)
+pub struct Peer {
+    pub alias: str,
+    pub version: str,
+    pub fingerprint: str,
+    pub port: u64,
+    pub protocol: str,
+    pub deviceModel: Option<str> = .None,
+    pub deviceType: Option<str> = .None,
+    pub announce: bool = false,
+}
+
+@derive(std.Json)
+pub struct FileEntry {
+    pub id: str,
+    pub fileName: str,
+    pub size: u64,
+    pub fileType: str,
+    pub sha256: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct Offer {
+    pub info: Peer,
+    pub files: Map<str, FileEntry>,
+}
+
+@derive(std.Json)
+pub struct Acceptance {
+    pub sessionId: str,
+    pub files: Map<str, str>,
+}
+
+priv fn bounded_text(text: str, limit: u64) -> bool {
+    if text.is_empty() || text.len() > limit { return false }
+    for byte in std.bytes.of_str(text) {
+        if byte < 32 || byte == 127 { return false }
+    }
+    true
+}
+
+priv fn valid_peer(peer: Peer) -> bool {
+    bounded_text(peer.alias, 255) &&
+    peer.version.starts_with("2.") &&
+    bounded_text(peer.fingerprint, 128) &&
+    peer.port > 0 && peer.port <= 65535 &&
+    (peer.protocol == "https" || peer.protocol == "http")
+}
+
+priv fn valid_sha256(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for byte in std.bytes.of_str(text) {
+        let digit = byte >= 48 && byte <= 57
+        let upper = byte >= 65 && byte <= 70
+        let lower = byte >= 97 && byte <= 102
+        if !(digit || upper || lower) { return false }
+    }
+    true
+}
+
+priv fn valid_file(key: str, entry: FileEntry) -> bool {
+    if entry.sha256 is .Some(digest) {
+        if !valid_sha256(digest) { return false }
+    }
+    let name = entry.fileName
+    bounded_text(key, 128) && key == entry.id &&
+    bounded_text(name, 255) &&
+    name != "." && name != ".." &&
+    !name.contains("/") && !name.contains("\\") &&
+    bounded_text(entry.fileType, 255)
+}
+
+priv fn valid_offer(offer: Offer) -> bool {
+    if !valid_peer(offer.info) || offer.files.len() == 0 || offer.files.len() > 256 {
+        return false
+    }
+    for key in offer.files.keys_view() {
+        let entry = offer.files.get_view_str(key)
+        if entry is .Some(file) {
+            if !valid_file(key, file) { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_acceptance(acceptance: Acceptance) -> bool {
+    if !bounded_text(acceptance.sessionId, 256) || acceptance.files.len() > 256 {
+        return false
+    }
+    for key in acceptance.files.keys_view() {
+        let token = acceptance.files.get_view_str(key)
+        if token is .Some(value) {
+            if !bounded_text(key, 128) || !bounded_text(value, 512) { return false }
+        }
+    }
+    true
+}
+
+priv fn copy_json(text: str, mut output: [u8]) -> i64 {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > output.len() { return -2 }
+    for i in 0..bytes.len() {
+        output[i] = bytes[i]
+    }
+    bytes.len().to_i64()
+}
+
+@export("blooddrop_protocol")
+pub fn protocol(operation: u8, input: [u8], mut output: [u8]) -> i64 {
+    match operation {
+        1 => {
+            let peer = std.json.decode_bytes<Peer>(input) catch { std.json.Bad { .. } => return -1 }
+            if !valid_peer(peer) { return -1 }
+            copy_json(std.json.encode(peer), mut output)
+        },
+        2 => {
+            let offer = std.json.decode_bytes<Offer>(input) catch { std.json.Bad { .. } => return -1 }
+            if !valid_offer(offer) { return -1 }
+            copy_json(std.json.encode(offer), mut output)
+        },
+        3 => {
+            let acceptance = std.json.decode_bytes<Acceptance>(input) catch { std.json.Bad { .. } => return -1 }
+            if !valid_acceptance(acceptance) { return -1 }
+            copy_json(std.json.encode(acceptance), mut output)
+        },
+        _ => -1,
+    }
+}
+
+test "reject path-like filenames in incoming offers" {
+    let item = FileEntry { id: "1", fileName: "../outside", size: 4, fileType: "text/plain" }
+    assert !valid_file("1", item)
+}
+
+test "a Unicode filename is valid" {
+    let item = FileEntry { id: "1", fileName: "gönderi.txt", size: 4, fileType: "text/plain" }
+    assert valid_file("1", item)
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "blooddrop"
+    version: "0.1.0"
+    toolchain: "0.0.22"
+    ffi: Ffi { symbols: ["blooddrop_protocol"] }
+}
