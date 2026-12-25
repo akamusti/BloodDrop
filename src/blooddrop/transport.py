@@ -1,5 +1,6 @@
 """Fedora transport adapter for the BloodDrop protocol library."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 import ctypes
 from dataclasses import dataclass, field
@@ -28,6 +29,8 @@ PORT = 53317
 BASE = "/api/localsend/v2/"
 MAX_JSON = 512 * 1024
 CHUNK = 256 * 1024
+SMALL_FILE_LIMIT = 1024 * 1024
+MAX_UPLOAD_LANES = 4
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 LOG = logging.getLogger(__name__)
 
@@ -136,8 +139,9 @@ class SendControl:
 
     def __init__(self):
         self._flag = threading.Event()
+        self._aborted = threading.Event()
         self._lock = threading.Lock()
-        self._socket = None
+        self._sockets = {}
 
     @property
     def cancelled(self):
@@ -146,22 +150,28 @@ class SendControl:
     def check(self):
         if self.cancelled:
             raise SendCancelled
+        if self._aborted.is_set():
+            raise ConnectionAbortedError("Another upload in the batch failed.")
 
-    def attach(self, active_socket):
+    def attach(self, connection, active_socket):
         with self._lock:
             self.check()
-            self._socket = active_socket
+            self._sockets[connection] = active_socket
 
     def detach(self):
         with self._lock:
-            self._socket = None
+            self._sockets.clear()
 
     def cancel(self):
+        self._flag.set()
+        self.abort()
+
+    def abort(self):
         with self._lock:
-            self._flag.set()
-            if self._socket is not None:
+            self._aborted.set()
+            for active_socket in self._sockets.values():
                 try:
-                    self._socket.shutdown(socket.SHUT_RDWR)
+                    active_socket.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
 
@@ -187,7 +197,7 @@ class PinnedConnection(http.client.HTTPSConnection):
             self.close()
             raise ValueError("The device certificate changed. Rediscover the device before sending.")
         if self.control is not None:
-            self.control.attach(self.sock)
+            self.control.attach(self, self.sock)
 
 
 class TransferServer(ThreadingHTTPServer):
@@ -447,8 +457,9 @@ class Node:
         try:
             with closing(self.connect(peer, 145, control)) as connection:
                 self._send(peer, paths, connection, control)
-        except (OSError, ValueError, http.client.HTTPException):
-            control.check()
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            if control.cancelled:
+                raise SendCancelled from error
             raise
         finally:
             control.detach()
@@ -482,9 +493,12 @@ class Node:
         connection.timeout = 30
         if connection.sock is not None:
             connection.sock.settimeout(30)
+        uploads = [
+            (sources[file_id], files[file_id]["size"], file_id, token)
+            for file_id, token in accepted["files"].items()
+        ]
         try:
-            for file_id, token in accepted["files"].items():
-                self.upload(connection, sources[file_id], files[file_id]["size"], session_id, file_id, token, control)
+            self.upload_batch(peer, connection, session_id, uploads, control)
         except (SendCancelled, OSError, ValueError, http.client.HTTPException):
             try:
                 with closing(self.connect(peer, 3)) as cancel:
@@ -495,7 +509,59 @@ class Node:
             raise
         self.on_event("complete", f"Sent {len(accepted['files'])} file(s) to {peer.info['alias']}.")
 
-    def upload(self, connection, path, size, session_id, file_id, token, control):
+    def upload_batch(self, peer, connection, session_id, uploads, control):
+        def upload_lane(active_connection, lane):
+            for path, size, file_id, token in lane:
+                self.upload(active_connection, path, size, session_id, file_id, token, control, progress)
+
+        def file_progress(name, done, size):
+            self.on_event("progress", (name, done, size))
+
+        progress = file_progress
+
+        # Keep duplicate destination names ordered and reserve parallelism for small files.
+        parallel = (
+            len(uploads) >= MAX_UPLOAD_LANES
+            and all(size <= SMALL_FILE_LIMIT for _, size, _, _ in uploads)
+            and len({path.name for path, _, _, _ in uploads}) == len(uploads)
+        )
+        if not parallel:
+            upload_lane(connection, uploads)
+            return
+
+        total = sum(size for _, size, _, _ in uploads)
+        label = f"Sending {len(uploads)} files"
+        progress_lock = threading.Lock()
+        file_bytes = {}
+        uploaded = 0
+
+        def batch_progress(name, done, _size):
+            nonlocal uploaded
+            with progress_lock:
+                uploaded += done - file_bytes.get(name, 0)
+                file_bytes[name] = done
+                self.on_event("progress", (label, uploaded, total))
+
+        progress = batch_progress
+
+        def upload_new_lane(lane):
+            with closing(self.connect(peer, 30, control)) as active_connection:
+                upload_lane(active_connection, lane)
+
+        with ThreadPoolExecutor(max_workers=MAX_UPLOAD_LANES) as pool:
+            pending = [pool.submit(upload_lane, connection, uploads[::MAX_UPLOAD_LANES])]
+            pending.extend(
+                pool.submit(upload_new_lane, uploads[lane::MAX_UPLOAD_LANES])
+                for lane in range(1, MAX_UPLOAD_LANES)
+            )
+            try:
+                for future in as_completed(pending):
+                    future.result()
+            except BaseException:
+                control.abort()
+                raise
+
+    def upload(self, connection, path, size, session_id, file_id, token, control, progress):
         control.check()
         query = urlencode({"sessionId": session_id, "fileId": file_id, "token": token})
         with path.open("rb") as stream:
@@ -513,7 +579,7 @@ class Node:
                     raise ValueError(f"{path.name} changed during the transfer.")
                 connection.send(chunk)
                 sent += len(chunk)
-                self.on_event("progress", (path.name, sent, size))
+                progress(path.name, sent, size)
             control.check()
             response = connection.getresponse()
             if response.status != 200:

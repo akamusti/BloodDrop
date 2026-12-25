@@ -39,7 +39,7 @@ Mark the downloaded AppImage as executable in your file manager and open it. It 
 sudo dnf install gtk4 python3-gobject openssl
 ```
 
-If FUSE is unavailable, use `APPIMAGE_EXTRACT_AND_RUN=1 ./BloodDrop-0.1.0-x86_64.AppImage`.
+If FUSE is unavailable, use `APPIMAGE_EXTRACT_AND_RUN=1 ./BloodDrop-0.1.1-x86_64.AppImage`.
 
 ## Send and receive
 
@@ -51,27 +51,27 @@ Use **Cancel** in the transfer bar to stop an outgoing transfer and keep BloodDr
 
 Received files go to the `BloodDrop` subfolder of your system Downloads directory. Files with the same name are saved separately.
 
-BloodDrop uses IPv4 multicast and HTTPS on LocalSend's default UDP/TCP port 53317. If discovery fails, check that the port is available and allowed on your trusted local network. Large batches reuse the HTTPS connection when the receiver supports it. The client checks the advertised certificate fingerprint on each new connection.
+BloodDrop uses IPv4 multicast and HTTPS on LocalSend's default UDP/TCP port 53317. If discovery fails, check that the port is available and allowed on your trusted local network. Batches of small files can use up to four concurrent HTTPS connections. Each connection can carry multiple files. The client checks the advertised certificate fingerprint on each new connection.
 
-The first release supports individual files and batches. PIN-protected receivers, folder trees, and interrupted-transfer resumption are outside this release. Use LocalSend with encryption enabled.
+BloodDrop supports individual files and batches. PIN-protected receivers, folder trees, and interrupted-transfer resumption are outside this release. Use LocalSend with encryption enabled.
 
 ## Benchmarks
 
 Median upload time on Fedora 44, Intel Core i5-12450HX. Both senders used the same files and the same BloodDrop receiver over HTTPS on IPv4 loopback.
 
-| Workload | BloodDrop 0.1.0 | LocalSend CLI 1.19.1 | BloodDrop difference |
+| Workload | BloodDrop 0.1.1 | LocalSend CLI 1.19.1 | BloodDrop difference |
 | --- | ---: | ---: | ---: |
-| 128 MiB file | 0.178 s | 0.219 s | 18.5% less time |
-| 32 files, 48 KiB each | 0.099 s | 0.096 s | 3.0% more time |
+| 128 MiB file | 0.186 s | 0.212 s | 12.3% less time |
+| 32 files, 48 KiB each | 0.059 s | 0.099 s | 41.1% less time |
 
-Seven measured runs per sender and workload, after one warm-up. Timing starts at the first upload request on the receiver and ends when the last file is saved. Device discovery and acceptance are outside this interval. Every received file was verified against its source SHA-256. This test measures same-machine transfers. Phone and Wi-Fi speeds vary.
+Seven measured runs per sender and workload, after one warm-up. Timing starts at the first upload request on the receiver and ends when the last file is saved. Device discovery and acceptance are outside this interval. Every received file was verified against its source SHA-256. This test measures same-machine transfers. Phone and Wi-Fi speeds vary. In the 0.1.0 run, the BloodDrop small-file median was 0.099 s. The new sender overlaps per-file acknowledgements and durable writes across up to four connections.
 
 ```sh
 ./scripts/build
 ./scripts/benchmark --localsend /path/to/localsend-cli --runs 7
 ```
 
-[Raw measurements](docs/benchmarks/fedora44-loopback.json)
+[Raw 0.1.1 measurements](docs/benchmarks/fedora44-loopback-v0.1.1.json) · [0.1.0 baseline](docs/benchmarks/fedora44-loopback.json)
 
 ## Development
 

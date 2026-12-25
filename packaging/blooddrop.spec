@@ -1,5 +1,5 @@
 Name:           blooddrop
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Local file sharing for Fedora
 License:        LicenseRef-BloodDrop AND MIT
@@ -34,5 +34,8 @@ bash packaging/install-tree "%{buildroot}" "%{SOURCE1}"
 %{_datadir}/icons/hicolor/scalable/apps/io.github.akamusti.BloodDrop.svg
 
 %changelog
+* Fri Dec 25 2026 BloodDrop contributors - 0.1.1-1
+- Overlap uploads in small-file batches.
+
 * Fri Dec 25 2026 BloodDrop contributors - 0.1.0-1
 - Package BloodDrop for Fedora and add outgoing transfer cancellation.

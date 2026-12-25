@@ -66,6 +66,63 @@ class TransferTest(unittest.TestCase):
         phone.send(Peer("127.0.0.1", fedora.info), [phone.downloads / path.name])
         self.assertEqual((fedora.downloads / path.name).read_bytes(), original)
 
+    def test_small_batch_overlaps_uploads_and_reports_total_progress(self):
+        sender = self.node("Sender")
+        receiver = self.node("Receiver")
+        paths = []
+        for index in range(8):
+            path = self.root / f"small-{index}.bin"
+            path.write_bytes(bytes([index]) * 49152)
+            paths.append(path)
+
+        first_uploads = threading.Barrier(4)
+        progress = []
+
+        def synchronize_first_lanes(kind, payload):
+            if kind == "progress" and payload[0] in {path.name for path in paths[:4]}:
+                first_uploads.wait(4)
+
+        receiver.on_event = synchronize_first_lanes
+        sender.on_event = lambda kind, value: progress.append(value) if kind == "progress" else None
+        sender.send(Peer("127.0.0.1", receiver.info), paths)
+
+        self.assertEqual(progress[-1], ("Sending 8 files", 8 * 49152, 8 * 49152))
+        self.assertEqual([done for _, done, _ in progress], sorted(done for _, done, _ in progress))
+        for path in paths:
+            self.assertEqual((receiver.downloads / path.name).read_bytes(), path.read_bytes())
+
+    def test_cancel_stops_all_small_batch_lanes(self):
+        sender = self.node("Sender")
+        receiver = self.node("Receiver")
+        paths = []
+        for index in range(4):
+            path = self.root / f"active-{index}.bin"
+            path.write_bytes(b"x" * (4 * CHUNK))
+            paths.append(path)
+        active = threading.Barrier(5)
+        release = threading.Event()
+        control = SendControl()
+
+        def pause_first_chunk(kind, payload):
+            if kind == "progress" and payload[1] == CHUNK:
+                active.wait(4)
+                release.wait(4)
+
+        receiver.on_event = pause_first_chunk
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(sender.send, Peer("127.0.0.1", receiver.info), paths, control)
+            try:
+                active.wait(4)
+                control.cancel()
+                with self.assertRaises(SendCancelled):
+                    future.result(timeout=3)
+            finally:
+                release.set()
+
+        with receiver.lock:
+            self.assertFalse(receiver.sessions)
+        self.assertFalse(any((receiver.downloads / path.name).exists() for path in paths))
+
     def test_cancel_in_progress_and_send_again(self):
         fedora = self.node("Fedora")
         receiver = self.node("Phone")
