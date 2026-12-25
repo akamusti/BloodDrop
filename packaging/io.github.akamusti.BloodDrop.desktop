@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BloodDrop
+Comment=Send files to nearby devices
+Exec=blooddrop
+Icon=io.github.akamusti.BloodDrop
+Terminal=false
+Type=Application
+Categories=Network;FileTransfer;
+Keywords=LocalSend;files;share;Wi-Fi;
+StartupNotify=true

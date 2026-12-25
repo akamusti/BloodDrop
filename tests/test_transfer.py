@@ -1,16 +1,18 @@
 """Exercise actual HTTPS connections and verify the received file bytes."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import time
 import unittest
 from urllib.parse import urlencode
 
-from blooddrop.transport import BASE, Node, Peer, Protocol
+from blooddrop.transport import BASE, CHUNK, Node, Peer, Protocol, SendCancelled, SendControl
 
 
 class TransferTest(unittest.TestCase):
@@ -63,6 +65,70 @@ class TransferTest(unittest.TestCase):
 
         phone.send(Peer("127.0.0.1", fedora.info), [phone.downloads / path.name])
         self.assertEqual((fedora.downloads / path.name).read_bytes(), original)
+
+    def test_cancel_in_progress_and_send_again(self):
+        fedora = self.node("Fedora")
+        receiver = self.node("Phone")
+        peer = Peer("127.0.0.1", receiver.info)
+        large = self.root / "large.bin"
+        large.write_bytes(b"x" * (16 * CHUNK))
+        control = SendControl()
+        received_chunk = threading.Event()
+
+        def receiver_event(kind, payload):
+            if kind == "progress":
+                received_chunk.set()
+
+        def sender_event(kind, payload):
+            if kind == "progress" and not control.cancelled:
+                self.assertTrue(received_chunk.wait(3))
+                control.cancel()
+
+        receiver.on_event = receiver_event
+        fedora.on_event = sender_event
+        with self.assertRaises(SendCancelled):
+            fedora.send(peer, [large], control)
+
+        with receiver.lock:
+            self.assertFalse(receiver.sessions, "The receiver must release the cancelled session.")
+        self.assertFalse((receiver.downloads / large.name).exists())
+
+        fedora.on_event = lambda *_: None
+        small = self.root / "follow-up.txt"
+        small.write_bytes(b"another transfer")
+        fedora.send(peer, [small])
+        self.assertEqual((receiver.downloads / small.name).read_bytes(), small.read_bytes())
+
+        deadline = time.monotonic() + 3
+        while list(receiver.downloads.glob(".blooddrop-*")) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(list(receiver.downloads.glob(".blooddrop-*")), [])
+
+    def test_cancel_while_waiting_for_acceptance(self):
+        fedora = self.node("Fedora")
+        receiver = self.node("Phone")
+        offered = threading.Event()
+        release = threading.Event()
+
+        def wait_for_decision(*_):
+            offered.set()
+            release.wait(4)
+            return False
+
+        receiver.on_offer = wait_for_decision
+        path = self.root / "pending.txt"
+        path.write_text("waiting")
+        control = SendControl()
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(fedora.send, Peer("127.0.0.1", receiver.info), [path], control)
+            try:
+                self.assertTrue(offered.wait(3))
+                control.cancel()
+                with self.assertRaises(SendCancelled):
+                    future.result(timeout=2)
+            finally:
+                release.set()
+        self.assertFalse(receiver.downloads.exists())
 
     def test_declined_offer_and_pinned_certificate(self):
         sender = self.node("Sender")

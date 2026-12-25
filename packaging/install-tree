@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+destination="$1"
+library="$2"
+app_dir="$destination/usr/lib64/blooddrop"
+desktop=io.github.akamusti.BloodDrop
+
+install -Dm755 "$root/packaging/blooddrop" "$destination/usr/bin/blooddrop"
+install -Dm755 "$library" "$app_dir/libblooddrop.so"
+install -d "$app_dir/blooddrop/assets"
+install -m644 "$root/src/blooddrop/"*.py "$app_dir/blooddrop/"
+install -m644 "$root/src/blooddrop/assets/"* "$app_dir/blooddrop/assets/"
+install -Dm644 "$root/packaging/$desktop.desktop" "$destination/usr/share/applications/$desktop.desktop"
+install -Dm644 "$root/src/blooddrop/assets/blooddrop.svg"     "$destination/usr/share/icons/hicolor/scalable/apps/$desktop.svg"
+install -Dm644 "$root/packaging/third-party/Blood-LICENSE.txt"     "$destination/usr/share/licenses/blooddrop/Blood-LICENSE.txt"

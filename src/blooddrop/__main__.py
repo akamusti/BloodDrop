@@ -14,7 +14,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
-from .transport import Node, Protocol
+from . import __version__
+from .transport import Node, Protocol, SendCancelled, SendControl
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 
@@ -64,6 +65,7 @@ class BloodDrop(Gtk.Application):
         self.window = None
         self.node = None
         self.outgoing = False
+        self.send_control = None
         self.paths = []
         self.rows = {}
         self.row_signature = ()
@@ -297,6 +299,10 @@ class BloodDrop(Gtk.Application):
         self.rate = text("", "rate", wrap=False)
         self.rate.set_visible(False)
         line.append(self.rate)
+        self.cancel_button = action("Cancel", "process-stop-symbolic", "secondary")
+        self.cancel_button.set_visible(False)
+        self.cancel_button.connect("clicked", self.cancel_send)
+        line.append(self.cancel_button)
         bar.append(line)
         return bar
 
@@ -421,14 +427,20 @@ class BloodDrop(Gtk.Application):
             return
         paths = list(self.paths)
         self.outgoing = True
+        control = SendControl()
+        self.send_control = control
+        self.cancel_button.set_sensitive(True)
+        self.cancel_button.set_visible(True)
         self.refresh_actions()
         self.update_event("waiting", f"Waiting for {peer.info['alias']} to accept…")
 
         def send():
             success = False
             try:
-                self.node.send(peer, paths)
+                self.node.send(peer, paths, control)
                 success = True
+            except SendCancelled:
+                self.event("cancelled", "Transfer cancelled.")
             except http.client.RemoteDisconnected:
                 self.event("error", "The device closed the connection. Keep LocalSend open and try again.")
             except (ValueError, OSError, http.client.HTTPException) as error:
@@ -438,8 +450,16 @@ class BloodDrop(Gtk.Application):
 
         threading.Thread(target=send, daemon=True).start()
 
+    def cancel_send(self, _button):
+        if self.send_control is not None:
+            self.cancel_button.set_sensitive(False)
+            self.update_event("waiting", "Cancelling transfer…")
+            self.send_control.cancel()
+
     def finish_send(self, success):
         self.outgoing = False
+        self.send_control = None
+        self.cancel_button.set_visible(False)
         if success:
             self.paths.clear()
         self.refresh_files()
@@ -499,6 +519,8 @@ class BloodDrop(Gtk.Application):
 
     def update_event(self, kind, payload):
         if kind == "progress":
+            if self.send_control is not None and self.send_control.cancelled:
+                return
             name, done, total = payload
             now = time.monotonic()
             previous, size, moment = self.progress_sample
@@ -521,6 +543,8 @@ class BloodDrop(Gtk.Application):
             self.status.remove_css_class("error-text")
 
     def do_shutdown(self):
+        if self.send_control is not None:
+            self.send_control.cancel()
         if self.offer_answer:
             self.answer_offer(False)
         if self.node:
@@ -529,5 +553,8 @@ class BloodDrop(Gtk.Application):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--version"]:
+        print(f"BloodDrop {__version__}")
+        raise SystemExit(0)
     logging.basicConfig(level=os.environ.get("BLOODDROP_LOG_LEVEL", "WARNING"))
     raise SystemExit(BloodDrop().run(sys.argv))

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "$(uname -m)" != x86_64 ]]; then
+    printf '%s\n' 'These packages target Fedora on x86_64.' >&2
+    exit 1
+fi
+: "${APPIMAGETOOL:?Set APPIMAGETOOL to the AppImage packaging tool.}"
+: "${APPIMAGE_RUNTIME:?Set APPIMAGE_RUNTIME to the x86_64 AppImage runtime.}"
+
+scratch="$(mktemp -d)"
+trap 'rm -rf -- "$scratch"' EXIT
+out="${1:-$root/build/packages}"
+mkdir -p -- "$out"
+out="$(cd -- "$out" && pwd)"
+spec="$root/packaging/blooddrop.spec"
+version="$(rpmspec -q --srpm --qf '%{version}' "$spec")"
+desktop=io.github.akamusti.BloodDrop
+
+cd -- "$root"
+BLOOD_CPU=generic ./scripts/build
+library="$root/build/libblooddrop.so"
+desktop-file-validate "$root/packaging/$desktop.desktop"
+
+rpmtop="$scratch/rpm"
+mkdir -p "$rpmtop/SOURCES"
+tar --exclude=__pycache__ --transform "s#^#blooddrop-$version/#"     -czf "$rpmtop/SOURCES/blooddrop-$version.tar.gz" packaging src
+install -m755 "$library" "$rpmtop/SOURCES/libblooddrop.so"
+rpmbuild -bb --define "_topdir $rpmtop" --define "_tmppath $scratch" "$spec"
+install -m644 "$rpmtop/RPMS/x86_64/"*.rpm "$out/"
+
+appdir="$scratch/BloodDrop.AppDir"
+bash "$root/packaging/install-tree" "$appdir" "$library"
+install -Dm755 "$root/packaging/AppRun" "$appdir/AppRun"
+ln -s "usr/share/applications/$desktop.desktop" "$appdir/$desktop.desktop"
+magick -background none -density 384 "$root/src/blooddrop/assets/blooddrop.svg" \
+    -resize 256x256 "$appdir/$desktop.png"
+ln -s "$desktop.png" "$appdir/.DirIcon"
+ARCH=x86_64 VERSION="$version" APPIMAGE_EXTRACT_AND_RUN=1     "$APPIMAGETOOL" --no-appstream --runtime-file "$APPIMAGE_RUNTIME"     "$appdir" "$out/BloodDrop-$version-x86_64.AppImage"
+
+(cd "$out" && sha256sum "BloodDrop-$version-x86_64.AppImage" "blooddrop-$version-"*.rpm > SHA256SUMS)

@@ -38,7 +38,8 @@ class Protocol:
     PEER, OFFER, ACCEPTANCE = 1, 2, 3
 
     def __init__(self, path=None):
-        path = path or Path(__file__).resolve().parents[2] / "build" / "libblooddrop.so"
+        default = Path(__file__).resolve().parents[2] / "build" / "libblooddrop.so"
+        path = path or os.environ.get("BLOODDROP_LIBRARY") or default
         self.library = ctypes.CDLL(str(path))
         self.codec = self.library.blooddrop_protocol
         self.codec.argtypes = [
@@ -126,17 +127,67 @@ def tls_contexts(state):
     return server, client, fingerprint
 
 
+class SendCancelled(Exception):
+    """The user stopped the current outgoing transfer."""
+
+
+class SendControl:
+    """Stop writes and wake up a sender blocked on its network connection."""
+
+    def __init__(self):
+        self._flag = threading.Event()
+        self._lock = threading.Lock()
+        self._socket = None
+
+    @property
+    def cancelled(self):
+        return self._flag.is_set()
+
+    def check(self):
+        if self.cancelled:
+            raise SendCancelled
+
+    def attach(self, active_socket):
+        with self._lock:
+            self.check()
+            self._socket = active_socket
+
+    def detach(self):
+        with self._lock:
+            self._socket = None
+
+    def cancel(self):
+        with self._lock:
+            self._flag.set()
+            if self._socket is not None:
+                try:
+                    self._socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
 class PinnedConnection(http.client.HTTPSConnection):
-    def __init__(self, peer, tls, timeout):
+    def __init__(self, peer, tls, timeout, control=None):
         super().__init__(peer.address, peer.info["port"], context=tls, timeout=timeout)
         self.fingerprint = peer.fingerprint
+        self.control = control
 
     def connect(self):
-        super().connect()
+        if self.control is not None:
+            self.control.check()
+        original_timeout = self.timeout
+        self.timeout = min(original_timeout, 8)
+        try:
+            super().connect()
+            self.sock.settimeout(original_timeout)
+        finally:
+            self.timeout = original_timeout
         actual = hashlib.sha256(self.sock.getpeercert(binary_form=True)).hexdigest()
         if not hmac.compare_digest(actual, self.fingerprint):
             self.close()
             raise ValueError("The device certificate changed. Rediscover the device before sending.")
+        if self.control is not None:
+            self.control.attach(self.sock)
 
 
 class TransferServer(ThreadingHTTPServer):
@@ -382,8 +433,8 @@ class Node:
                 del self.peers[key]
             return sorted(self.peers.values(), key=lambda peer: peer.info["alias"].casefold())
 
-    def connect(self, peer, timeout):
-        connection = PinnedConnection(peer, self.client_tls, timeout)
+    def connect(self, peer, timeout, control=None):
+        connection = PinnedConnection(peer, self.client_tls, timeout, control)
         try:
             connection.connect()
         except BaseException:
@@ -391,14 +442,22 @@ class Node:
             raise
         return connection
 
-    def send(self, peer, paths):
-        with closing(self.connect(peer, 145)) as connection:
-            self._send(peer, paths, connection)
+    def send(self, peer, paths, control=None):
+        control = control if control is not None else SendControl()
+        try:
+            with closing(self.connect(peer, 145, control)) as connection:
+                self._send(peer, paths, connection, control)
+        except (OSError, ValueError, http.client.HTTPException):
+            control.check()
+            raise
+        finally:
+            control.detach()
 
-    def _send(self, peer, paths, connection):
+    def _send(self, peer, paths, connection, control):
         files = {}
         sources = {}
         for path in paths:
+            control.check()
             info = path.stat()
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("Choose regular files to send.")
@@ -409,6 +468,7 @@ class Node:
             }
             sources[file_id] = path
         body = self.protocol.convert(Protocol.OFFER, {"info": self.info, "files": files})
+        control.check()
         connection.request("POST", BASE + "prepare-upload", body, {"Content-Type": "application/json"})
         response = connection.getresponse()
         statuses = {401: "The receiver requires a PIN.", 403: "The receiver declined the transfer.",
@@ -424,10 +484,10 @@ class Node:
             connection.sock.settimeout(30)
         try:
             for file_id, token in accepted["files"].items():
-                self.upload(connection, sources[file_id], files[file_id]["size"], session_id, file_id, token)
-        except (OSError, ValueError, http.client.HTTPException):
+                self.upload(connection, sources[file_id], files[file_id]["size"], session_id, file_id, token, control)
+        except (SendCancelled, OSError, ValueError, http.client.HTTPException):
             try:
-                with closing(self.connect(peer, 5)) as cancel:
+                with closing(self.connect(peer, 3)) as cancel:
                     cancel.request("POST", BASE + "cancel?" + urlencode({"sessionId": session_id}), b"")
                     cancel.getresponse()
             except (OSError, ValueError, http.client.HTTPException):
@@ -435,7 +495,8 @@ class Node:
             raise
         self.on_event("complete", f"Sent {len(accepted['files'])} file(s) to {peer.info['alias']}.")
 
-    def upload(self, connection, path, size, session_id, file_id, token):
+    def upload(self, connection, path, size, session_id, file_id, token, control):
+        control.check()
         query = urlencode({"sessionId": session_id, "fileId": file_id, "token": token})
         with path.open("rb") as stream:
             if os.fstat(stream.fileno()).st_size != size:
@@ -446,12 +507,14 @@ class Node:
             connection.endheaders()
             sent = 0
             while sent < size:
+                control.check()
                 chunk = stream.read(min(CHUNK, size - sent))
                 if not chunk:
                     raise ValueError(f"{path.name} changed during the transfer.")
                 connection.send(chunk)
                 sent += len(chunk)
                 self.on_event("progress", (path.name, sent, size))
+            control.check()
             response = connection.getresponse()
             if response.status != 200:
                 raise ValueError(f"The receiver could not save {path.name} (HTTP {response.status}).")
