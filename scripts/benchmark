@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Compare upload time against the official LocalSend CLI on loopback."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+from blooddrop.transport import Node, Peer, Protocol
+
+MiB = 1024**2
+
+
+class MeasuredReceiver(Node):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.clock = threading.Lock()
+        self.start_time = None
+        self.end_time = None
+
+    def reset_clock(self):
+        with self.clock:
+            self.start_time = self.end_time = None
+
+    def receive(self, *args):
+        started = time.monotonic()
+        with self.clock:
+            if self.start_time is None or started < self.start_time:
+                self.start_time = started
+        status = super().receive(*args)
+        if status == 200:
+            finished = time.monotonic()
+            with self.clock:
+                if self.end_time is None or finished > self.end_time:
+                    self.end_time = finished
+        return status
+
+    def duration(self):
+        with self.clock:
+            if self.start_time is None or self.end_time is None:
+                raise RuntimeError("No completed upload was recorded.")
+            return self.end_time - self.start_time
+
+
+def unused_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def create_files(folder):
+    folder.mkdir()
+    large = folder / "large.bin"
+    with large.open("wb") as stream:
+        for _ in range(128):
+            stream.write(os.urandom(MiB))
+    small = [folder / f"file-{index:02}.bin" for index in range(32)]
+    for path in small:
+        path.write_bytes(os.urandom(48 * 1024))
+    return {"128 MiB file": [large], "32 files, 48 KiB each": small}
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--localsend", type=Path, required=True, help="Path to the official LocalSend CLI")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--directory", type=Path, default=ROOT / "build",
+                        help="Filesystem used for temporary source and received files")
+    args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    reference = args.localsend.resolve()
+    version = subprocess.check_output([reference, "--version"], text=True).strip()
+    args.directory.mkdir(parents=True, exist_ok=True)
+    protocol = Protocol()
+
+    with tempfile.TemporaryDirectory(dir=args.directory, prefix="benchmark-") as scratch:
+        folder = Path(scratch)
+        workloads = create_files(folder / "source")
+        downloads = folder / "received"
+        receiver = MeasuredReceiver(protocol, folder / "receiver-state", downloads,
+                                    lambda *_: True, lambda *_: None,
+                                    "BloodDrop benchmark receiver", listen="127.0.0.1")
+        sender = Node(protocol, folder / "sender-state", folder / "unused",
+                      lambda *_: False, lambda *_: None, "BloodDrop benchmark sender",
+                      listen="127.0.0.1", port=0)
+        receiver.start(discover=False)
+        peer = Peer("127.0.0.1", receiver.info)
+        env = dict(os.environ, XDG_CONFIG_HOME=str(folder / "localsend-config"))
+
+        try:
+            print(json.dumps({"reference": version, "runs": args.runs, "warmups_per_client": 1}), flush=True)
+            for scenario, paths in workloads.items():
+                expected = {path.name: digest(path) for path in paths}
+                timings = {"BloodDrop": [], "LocalSend CLI": []}
+                clients = tuple(timings)
+                for trial in range(args.runs + 1):
+                    for client in clients if trial % 2 == 0 else reversed(clients):
+                        receiver.reset_clock()
+                        if client == "BloodDrop":
+                            sender.send(peer, paths)
+                        else:
+                            command = [reference, "--alias", "LocalSend benchmark sender",
+                                       "--port", str(unused_port()), "send", "--to", "127.0.0.1", *paths]
+                            result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=50)
+                            if result.returncode:
+                                raise RuntimeError(result.stderr + result.stdout)
+                        elapsed = receiver.duration()
+                        actual = {file.name: digest(file) for file in downloads.iterdir()}
+                        if actual != expected:
+                            raise RuntimeError("The received files do not match the originals.")
+                        for file in downloads.iterdir():
+                            file.unlink()
+                        if trial:
+                            timings[client].append(elapsed)
+                print(json.dumps({"workload": scenario, "bytes": sum(path.stat().st_size for path in paths),
+                                  "seconds": timings,
+                                  "median_seconds": {client: statistics.median(samples)
+                                                     for client, samples in timings.items()}}), flush=True)
+        finally:
+            sender.server.server_close()
+            receiver.close()
+
+
+if __name__ == "__main__":
+    main()

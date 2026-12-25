@@ -1,0 +1,70 @@
+{
+  "blooddrop_version": "0.1.0",
+  "blooddrop_commit": "20165c6",
+  "os": "Fedora Linux 44",
+  "cpu": "Intel Core i5-12450HX",
+  "transport": "HTTPS over IPv4 loopback with the same BloodDrop receiver",
+  "timer": "First upload request handled to the final file saved",
+  "verification": "All received files matched the source SHA-256 digests",
+  "reference": "localsend-cli 1.19.1",
+  "runs": 7,
+  "warmups_per_client": 1,
+  "workloads": [
+    {
+      "workload": "128 MiB file",
+      "bytes": 134217728,
+      "seconds": {
+        "BloodDrop": [
+          0.18449318400007542,
+          0.17667567799981043,
+          0.18958616400004757,
+          0.16810619699981544,
+          0.17846381800018207,
+          0.20939081599999554,
+          0.17702613499977815
+        ],
+        "LocalSend CLI": [
+          0.18583235699998113,
+          0.219005057999766,
+          0.23414854099974036,
+          0.17816957800005184,
+          0.2740968969997084,
+          0.2653179660001115,
+          0.21388326500027688
+        ]
+      },
+      "median_seconds": {
+        "BloodDrop": 0.17846381800018207,
+        "LocalSend CLI": 0.219005057999766
+      }
+    },
+    {
+      "workload": "32 files, 48 KiB each",
+      "bytes": 1572864,
+      "seconds": {
+        "BloodDrop": [
+          0.11472900199987635,
+          0.10758983300002001,
+          0.09652610700004516,
+          0.09878980200028309,
+          0.09788141399985761,
+          0.08018306399981157,
+          0.13143189199990957
+        ],
+        "LocalSend CLI": [
+          0.09970283400025437,
+          0.108800925000196,
+          0.09250538800006325,
+          0.09598360800009686,
+          0.08601871200016831,
+          0.09593693900023936,
+          0.07765846699976464
+        ]
+      },
+      "median_seconds": {
+        "BloodDrop": 0.09878980200028309,
+        "LocalSend CLI": 0.09593693900023936
+      }
+    }
+  ]
+}

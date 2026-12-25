@@ -9,6 +9,7 @@
 <p align="center">
   <a href="#install-on-fedora">Install</a> ·
   <a href="#send-and-receive">Send and receive</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
   <a href="#development">Development</a>
 </p>
 
@@ -53,6 +54,24 @@ Received files go to the `BloodDrop` subfolder of your system Downloads director
 BloodDrop uses IPv4 multicast and HTTPS on LocalSend's default UDP/TCP port 53317. If discovery fails, check that the port is available and allowed on your trusted local network. Large batches reuse the HTTPS connection when the receiver supports it. The client checks the advertised certificate fingerprint on each new connection.
 
 The first release supports individual files and batches. PIN-protected receivers, folder trees, and interrupted-transfer resumption are outside this release. Use LocalSend with encryption enabled.
+
+## Benchmarks
+
+Median upload time on Fedora 44, Intel Core i5-12450HX. Both senders used the same files and the same BloodDrop receiver over HTTPS on IPv4 loopback.
+
+| Workload | BloodDrop 0.1.0 | LocalSend CLI 1.19.1 | BloodDrop difference |
+| --- | ---: | ---: | ---: |
+| 128 MiB file | 0.178 s | 0.219 s | 18.5% less time |
+| 32 files, 48 KiB each | 0.099 s | 0.096 s | 3.0% more time |
+
+Seven measured runs per sender and workload, after one warm-up. Timing starts at the first upload request on the receiver and ends when the last file is saved. Device discovery and acceptance are outside this interval. Every received file was verified against its source SHA-256. This test measures same-machine transfers. Phone and Wi-Fi speeds vary.
+
+```sh
+./scripts/build
+./scripts/benchmark --localsend /path/to/localsend-cli --runs 7
+```
+
+[Raw measurements](docs/benchmarks/fedora44-loopback.json)
 
 ## Development
 
