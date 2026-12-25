@@ -38,7 +38,7 @@ class Protocol:
     PEER, OFFER, ACCEPTANCE = 1, 2, 3
 
     def __init__(self, path=None):
-        path = path or Path(__file__).parent / "build" / "libblooddrop.so"
+        path = path or Path(__file__).resolve().parents[2] / "build" / "libblooddrop.so"
         self.library = ctypes.CDLL(str(path))
         self.codec = self.library.blooddrop_protocol
         self.codec.argtypes = [
@@ -121,8 +121,22 @@ def tls_contexts(state):
     client.verify_mode = ssl.CERT_NONE  # The discovered peer fingerprint is checked before HTTP.
     for context in (server, client):
         context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.set_alpn_protocols(["http/1.1"])
         context.load_cert_chain(identity)
     return server, client, fingerprint
+
+
+class PinnedConnection(http.client.HTTPSConnection):
+    def __init__(self, peer, tls, timeout):
+        super().__init__(peer.address, peer.info["port"], context=tls, timeout=timeout)
+        self.fingerprint = peer.fingerprint
+
+    def connect(self):
+        super().connect()
+        actual = hashlib.sha256(self.sock.getpeercert(binary_form=True)).hexdigest()
+        if not hmac.compare_digest(actual, self.fingerprint):
+            self.close()
+            raise ValueError("The device certificate changed. Rediscover the device before sending.")
 
 
 class TransferServer(ThreadingHTTPServer):
@@ -206,7 +220,8 @@ class ChunkedBody:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "BloodDrop/0.1"
+    protocol_version = "HTTP/1.1"
+    server_version = "BloodDrop/0.2"
     sys_version = ""
 
     def log_message(self, format, *args):
@@ -217,6 +232,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         if body:
             self.send_header("Content-Type", "application/json")
+        if status >= 400:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -365,14 +383,9 @@ class Node:
             return sorted(self.peers.values(), key=lambda peer: peer.info["alias"].casefold())
 
     def connect(self, peer, timeout):
-        connection = http.client.HTTPSConnection(
-            peer.address, peer.info["port"], timeout=timeout, context=self.client_tls,
-        )
+        connection = PinnedConnection(peer, self.client_tls, timeout)
         try:
             connection.connect()
-            actual = hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest()
-            if not hmac.compare_digest(actual, peer.fingerprint):
-                raise ValueError("The device certificate changed. Rediscover the device before sending.")
         except BaseException:
             connection.close()
             raise
@@ -406,9 +419,12 @@ class Node:
         if not accepted["files"] or accepted["files"].keys() - files.keys():
             raise ValueError("The receiver did not return valid file selections.")
         session_id = accepted["sessionId"]
+        connection.timeout = 30
+        if connection.sock is not None:
+            connection.sock.settimeout(30)
         try:
             for file_id, token in accepted["files"].items():
-                self.upload(peer, sources[file_id], files[file_id]["size"], session_id, file_id, token)
+                self.upload(connection, sources[file_id], files[file_id]["size"], session_id, file_id, token)
         except (OSError, ValueError, http.client.HTTPException):
             try:
                 with closing(self.connect(peer, 5)) as cancel:
@@ -419,9 +435,9 @@ class Node:
             raise
         self.on_event("complete", f"Sent {len(accepted['files'])} file(s) to {peer.info['alias']}.")
 
-    def upload(self, peer, path, size, session_id, file_id, token):
+    def upload(self, connection, path, size, session_id, file_id, token):
         query = urlencode({"sessionId": session_id, "fileId": file_id, "token": token})
-        with path.open("rb") as stream, closing(self.connect(peer, 30)) as connection:
+        with path.open("rb") as stream:
             if os.fstat(stream.fileno()).st_size != size:
                 raise ValueError(f"{path.name} changed before it could be sent.")
             connection.putrequest("POST", BASE + "upload?" + query)
@@ -439,6 +455,8 @@ class Node:
             response = connection.getresponse()
             if response.status != 200:
                 raise ValueError(f"The receiver could not save {path.name} (HTTP {response.status}).")
+            if response.read(MAX_JSON + 1):
+                raise ValueError("The receiver returned an unexpected upload response.")
 
     def prepare(self, address, offer):
         with self.lock:
@@ -495,7 +513,8 @@ class Node:
         self.downloads.mkdir(parents=True, exist_ok=True)
         name = entry["fileName"]
         size = entry["size"]
-        digest = hashlib.sha256()
+        expected_digest = entry["sha256"]
+        digest = hashlib.sha256() if expected_digest else None
         with tempfile.NamedTemporaryFile(dir=self.downloads, prefix=".blooddrop-") as output:
             written = 0
             while written < size:
@@ -503,14 +522,15 @@ class Node:
                 if not chunk:
                     return 400
                 output.write(chunk)
-                digest.update(chunk)
+                if digest is not None:
+                    digest.update(chunk)
                 written += len(chunk)
                 self.on_event("progress", (name, written, size))
             if isinstance(source, ChunkedBody):
                 source.finish()
             output.flush()
             os.fsync(output.fileno())
-            if entry["sha256"] and not hmac.compare_digest(digest.hexdigest(), entry["sha256"].lower()):
+            if digest is not None and not hmac.compare_digest(digest.hexdigest(), expected_digest.lower()):
                 return 422
             with self.lock:
                 session = self.sessions.get(session_id)

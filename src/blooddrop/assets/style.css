@@ -1,0 +1,176 @@
+window {
+    background: #151216;
+    color: #f7eef1;
+    font-family: "Adwaita Sans", sans-serif;
+}
+
+.top-bar {
+    padding: 8px 15px;
+    background: #1d181e;
+    border-bottom: 1px solid #392d38;
+}
+
+.wordmark { font-size: 20px; font-weight: 800; }
+
+.tabs {
+    background: #110e13;
+    border: 1px solid #40343f;
+    border-radius: 11px;
+    padding: 3px;
+}
+
+.tabs button {
+    background: transparent;
+    box-shadow: none;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px 16px;
+    color: #cbbbc4;
+    font-weight: 650;
+}
+
+.tabs button:checked {
+    background: #46222e;
+    border-color: #733247;
+    color: #ffe6ed;
+}
+
+.network {
+    border-radius: 9px;
+    background: #302832;
+    color: #e5cddc;
+    padding: 5px 10px;
+    font-weight: 700;
+}
+
+.network.online {
+    background: #26332e;
+    color: #b9e1c9;
+}
+
+.page { padding: 23px 24px 25px; }
+.title { font-size: 32px; font-weight: 800; }
+.section-title { font-size: 16px; font-weight: 750; }
+.device-name { font-weight: 750; }
+.muted { color: #c0afb9; }
+
+.panel {
+    padding: 15px;
+    border: 1px solid #3b303a;
+    border-radius: 13px;
+    background: #211b22;
+}
+
+.drop-zone {
+    padding: 23px 14px 21px;
+    border: 1px solid #844056;
+    border-radius: 12px;
+    background: #301b25;
+}
+
+.drop-zone:hover { background: #38202c; }
+
+.drop-icon, .device-icon {
+    border-radius: 10px;
+    color: #ffb1c2;
+    background: #512838;
+    padding: 9px;
+}
+
+.drop-title { font-size: 17px; font-weight: 750; }
+
+button.primary, button.secondary {
+    border-radius: 9px;
+    padding: 7px 13px;
+    box-shadow: none;
+    font-weight: 700;
+}
+
+button.primary {
+    background: #b51232;
+    border: 1px solid #d43e58;
+    color: white;
+}
+
+button.primary:hover { background: #cf2748; }
+
+button.primary:disabled {
+    background: #382731;
+    border-color: #503340;
+    color: #beabb6;
+}
+
+button.secondary {
+    background: #362b35;
+    border: 1px solid #584653;
+    color: #f7eef1;
+}
+
+button.secondary:hover { background: #483643; }
+
+button.quiet {
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    padding: 3px 6px;
+    color: #e1b8c7;
+    font-size: 12px;
+}
+
+button.quiet:hover { background: #382832; }
+
+button:focus-visible, row:focus-visible {
+    outline: 2px solid #ff91a9;
+    outline-offset: -2px;
+}
+
+.file-row {
+    border-bottom: 1px solid #3b3038;
+    padding: 4px 4px 4px 6px;
+}
+
+.device-list { background: transparent; }
+
+.device-list row {
+    background: #292129;
+    border: 1px solid #453742;
+    border-radius: 9px;
+    margin-bottom: 5px;
+    color: #f7eef1;
+}
+
+.device-list row:selected {
+    background: #422532;
+    border-color: #d75c77;
+}
+
+.device-row { padding: 9px 10px; }
+
+.receiver {
+    padding: 38px 14px;
+    border: 1px solid #6e354a;
+    border-radius: 15px;
+    background: #321c28;
+}
+
+.receiver image { color: #ffb1c2; }
+.receive-name { font-size: 24px; font-weight: 800; }
+
+.incoming {
+    border: 1px solid #d75c77;
+    border-radius: 12px;
+    background: #38222e;
+    padding: 13px;
+}
+
+.transfer-bar {
+    padding: 11px 24px;
+    min-height: 25px;
+    border-top: 1px solid #3b3038;
+    background: #19151a;
+}
+
+.rate { color: #fab6c6; font-weight: 750; }
+.error-text { color: #ffa3ae; }
+progressbar progress { background: #df3d5c; }
+scrollbar slider { min-width: 8px; min-height: 8px; }

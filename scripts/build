@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$root/build"
+cd -- "$root/core"
+blood build blooddrop --emit cdylib -o "$root/build/libblooddrop.so"

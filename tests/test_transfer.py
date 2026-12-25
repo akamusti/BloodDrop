@@ -10,7 +10,7 @@ import time
 import unittest
 from urllib.parse import urlencode
 
-from transport import BASE, Node, Peer, Protocol
+from blooddrop.transport import BASE, Node, Peer, Protocol
 
 
 class TransferTest(unittest.TestCase):
